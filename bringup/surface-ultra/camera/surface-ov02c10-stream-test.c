@@ -9,6 +9,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <media/media-device.h>
+#include <media/v4l2-common.h>
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-cci.h>
 
@@ -69,6 +70,7 @@ static int test_sensor(struct device *sensor, struct device *receiver)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(sensor);
 	struct regmap *map = dev_get_regmap(sensor, NULL);
+	s64 freq;
 	int ret, stop_ret;
 
 	if (!sensor->driver || strcmp(sensor->driver->name, "ov02c10") ||
@@ -76,6 +78,13 @@ static int test_sensor(struct device *sensor, struct device *receiver)
 	    !map || !sd || !sd->entity.graph_obj.mdev ||
 	    sd->entity.graph_obj.mdev->dev != receiver)
 		return -ENODEV;
+
+	freq = v4l2_get_link_freq(&sd->entity.pads[0], 0, 0);
+	if (freq < 0)
+		return freq;
+	dev_info(sensor, "sensor advertises CSI-2 link frequency %lld Hz\n", freq);
+	if (freq != (expect_30fps ? 382000000 : 400000000))
+		return -ERANGE;
 
 	/* Hold power through standby readback. */
 	ret = pm_runtime_resume_and_get(sensor);
