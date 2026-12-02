@@ -19,4 +19,8 @@ The receiver currently describes connectivity. Its source pad has no DMA consume
 
 On this Surface the SENI and ISP1 ACPI power methods have empty bodies. ISP1 has an IOMMU group and firmware describes CAMSV A/B/E register ranges. Linux exposes no camera generic power domain. The candidate MT6991 power-voter ranges in the Yoga port are absent from the Surface firmware resource map. Confirm their ownership and access sequence on this board before attempting live MMIO.
 
+On this Surface, the Windows SENINF driver requests power from the camera system device. The receiver opens interface `f2f21a89-0bef-4e42-b8ad-e74e2badd446`. The installed Windows registry associates that interface with `ACPI\NVDA2801`, and the `nvCamsys` INF binds to the same ID. The receiver sends a domain ID and an on/off flag. The CAMSYS handler forwards a 256-byte message and waits for completion.
+
+The Surface camera SSDT identifies the mailbox through ISP1 device-specific method `efbc31ec-204e-48c1-99f6-2f2afb3a2b00`. Function 1 selects resource 48, the 4 KiB window at `0x31160000`. Function 2 selects resource 60, ACPI interrupt `0x322` (802). These are indices in the combined ACPI resource list. The Windows CAMSYS INF assigns status offsets `0x100` and `0x104`. This identifies a firmware-mediated route worth testing before accessing power registers from the related phone SoC. These results came from offline inspection of the Surface SSDT, registry and driver packages (SENINF 2.12.0.0 and CAMSYS 2.22.0.0).
+
 See the [receiver power investigation](../../yoga-9n/reports/report-20261121-1432-windows-camera-power.md) for the candidate controller and its relationship to the MediaTek sources.
