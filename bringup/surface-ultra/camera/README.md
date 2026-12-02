@@ -68,3 +68,11 @@ For the measured 1928×1092 window, packed RAW10 produces 2,410 data bytes per r
 The Surface CAMSYS 2.22 driver builds command queues on the host. Each indirect register-write descriptor contains three little-endian 32-bit words. Word 0 holds the low 24 bits of the destination register address. Word 1 holds the low 32 bits of the DMA address of the values to write. Word 2 holds the next eight DMA address bits at 0–7 and the word count minus one at 16–29. The encoder splits writes exceeding 16,383 words. Both observed end-of-list paths append the words `0xc0000000, 0, 0`. The descriptor byte count includes that 12-byte end marker.
 
 An ARM64 emulator executed the Windows serializer and both end-of-list paths against private RAM. Three synthetic writes, including a split write, yielded four descriptors plus the end marker (60 bytes). This checks the list encoding. Frame setup, submission, completion and the buffer contents still require hardware verification. [MediaTek CAMSV queue submission](https://github.com/MiCode/MTK_kernel_modules/blob/fe0fa7ff68a2de0dec7ce1a04f5db6f07fd4a3b9/mtkcam/camsys/isp8/cam/mtk_cam-sv.c#L1247-L1266)
+
+For a repeatable test of the complete Windows queue builder, run the following with a local copy of the exact Surface CAMSYS 2.22 driver. The script checks the driver hash and emulates its ARM64 code as an ordinary user. All queue storage is private emulator memory. The simulated image buffer addresses have no backing memory.
+
+```sh
+uv run --no-project --with unicorn==2.1.4 python replay-camsv.py /path/to/nvCamsys.sys
+```
+
+With tag 0 enabled, the composer returned a 540-byte list for a 1928×1092 frame. The test checked the 2,416-byte stride, window dimensions, packed format, output buffer address and frame sequence fields. A second job selected tag 2, a different buffer and 1920×1080 with a 2,400-byte stride. Both lists contained 44 register writes and the terminator. Disabling the tag produced an empty list for each job. This replay supplies reference values for a Linux capture driver. It does not submit commands or generate image data.
