@@ -1,0 +1,123 @@
+--- a/ov02c10.c
++++ b/ov02c10.c
+@@ -16,7 +16,9 @@
+ 
+ #define OV02C10_LINK_FREQ_400MHZ	400000000ULL
+ #define OV02C10_MCLK			19200000
+-#define OV02C10_RGB_DEPTH		10
++#define OV02C10_SURFACE_LINK_FREQ	382000000LL
++#define OV02C10_PIXEL_RATE_PER_LANE	80000000LL
++#define OV02C10_MCLK_12MHZ		12000000
+ 
+ #define OV02C10_REG_CHIP_ID		CCI_REG16(0x300a)
+ #define OV02C10_CHIP_ID			0x5602
+@@ -330,16 +332,22 @@
+ 	{0x3016, 0x32},
+ };
+ 
++/* Surface Laptop Ultra two-lane sensor PLLs and MIPI global timing. */
++static const struct reg_sequence ov02c10_surface_12mhz_pll[] = {
++	{0x0303, 0x06},
++	{0x0304, 0x02},
++	{0x0305, 0xfc},
++	{0x0315, 0x02},
++	{0x0316, 0x80},
++	{0x4837, 0x14},
++};
++
+ static const char * const ov02c10_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Color Bar",
+ 	"Top-Bottom Darker Color Bar",
+ 	"Right-Left Darker Color Bar",
+ 	"Color Bar type 4",
+-};
+-
+-static const s64 link_freq_menu_items[] = {
+-	OV02C10_LINK_FREQ_400MHZ,
+ };
+ 
+ static const struct ov02c10_mode supported_modes[] = {
+@@ -387,7 +395,7 @@
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov02c10_supply_names)];
+ 
+ 	/* MIPI lane info */
+-	u32 link_freq_index;
++	s64 link_freq_hz;
+ 	u8 mipi_lanes;
+ };
+ 
+@@ -500,14 +508,12 @@
+ 	ov02c10->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr,
+ 						    &ov02c10_ctrl_ops,
+ 						    V4L2_CID_LINK_FREQ,
+-						    ov02c10->link_freq_index, 0,
+-						    link_freq_menu_items);
++						    0, 0, &ov02c10->link_freq_hz);
+ 	if (ov02c10->link_freq)
+ 		ov02c10->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+-	/* MIPI lanes are DDR -> use link-freq * 2 */
+-	pixel_rate = div_u64(link_freq_menu_items[ov02c10->link_freq_index] *
+-			     2 * ov02c10->mipi_lanes, OV02C10_RGB_DEPTH);
++	/* Both two-lane profiles have a 160 Mpixel/s array timing rate. */
++	pixel_rate = OV02C10_PIXEL_RATE_PER_LANE * ov02c10->mipi_lanes;
+ 
+ 	ov02c10->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &ov02c10_ctrl_ops,
+ 						V4L2_CID_PIXEL_RATE, 0,
+@@ -612,6 +618,13 @@
+ 		goto out;
+ 	}
+ 
++	if (clk_get_rate(ov02c10->img_clk) == OV02C10_MCLK_12MHZ) {
++		ret = regmap_multi_reg_write(ov02c10->regmap, ov02c10_surface_12mhz_pll,
++					     ARRAY_SIZE(ov02c10_surface_12mhz_pll));
++		if (ret)
++			goto out;
++	}
++
+ 	ret = __v4l2_ctrl_handler_setup(ov02c10->sd.ctrl_handler);
+ 	if (ret)
+ 		goto out;
+@@ -834,14 +847,10 @@
+ 
+ 	ret = v4l2_link_freq_to_bitmap(dev, bus_cfg.link_frequencies,
+ 				       bus_cfg.nr_of_link_frequencies,
+-				       link_freq_menu_items,
+-				       ARRAY_SIZE(link_freq_menu_items),
++				       &ov02c10->link_freq_hz, 1,
+ 				       &link_freq_bitmap);
+ 	if (ret)
+ 		goto check_hwcfg_error;
+-
+-	/* v4l2_link_freq_to_bitmap() guarantees at least 1 bit is set */
+-	ov02c10->link_freq_index = ffs(link_freq_bitmap) - 1;
+ 
+ 	if (bus_cfg.bus.mipi_csi2.num_data_lanes != 1 &&
+ 	    bus_cfg.bus.mipi_csi2.num_data_lanes != 2) {
+@@ -892,10 +901,13 @@
+ 				     "failed to get imaging clock\n");
+ 
+ 	freq = clk_get_rate(ov02c10->img_clk);
+-	if (freq != OV02C10_MCLK)
++	if (freq != OV02C10_MCLK && freq != OV02C10_MCLK_12MHZ)
+ 		return dev_err_probe(ov02c10->dev, -EINVAL,
+ 				     "external clock %lu is not supported",
+ 				     freq);
++
++	ov02c10->link_freq_hz = freq == OV02C10_MCLK_12MHZ ?
++		OV02C10_SURFACE_LINK_FREQ : OV02C10_LINK_FREQ_400MHZ;
+ 
+ 	v4l2_i2c_subdev_init(&ov02c10->sd, client, &ov02c10_subdev_ops);
+ 
+@@ -903,6 +915,10 @@
+ 	ret = ov02c10_check_hwcfg(ov02c10);
+ 	if (ret)
+ 		return ret;
++
++	if (freq == OV02C10_MCLK_12MHZ && ov02c10->mipi_lanes != 2)
++		return dev_err_probe(ov02c10->dev, -EINVAL,
++				     "12 MHz sensor mode requires two lanes\n");
+ 
+ 	ret = ov02c10_get_pm_resources(ov02c10->dev);
+ 	if (ret)
