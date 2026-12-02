@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Build first with make -C /lib/modules/$(uname -r)/build M="$PWD" modules
 set -euo pipefail
+sensor_module=
+expect_30fps=0
+case $# in
+    0) ;;
+    2) [[ $1 == --surface-timing ]] || exit 2
+       sensor_module=$(realpath -e -- "$2")
+       expect_30fps=1
+       [[ $(modinfo -F name "$sensor_module") == ov02c10 ]] || exit 2 ;;
+    *) echo "Usage: $0 [--surface-timing path/to/ov02c10.ko]" >&2; exit 2 ;;
+esac
 cd -- "$(dirname -- "$0")"
 [[ $EUID == 0 ]] || { echo "Run the probe as root." >&2; exit 1; }
 [[ $(cat /sys/class/dmi/id/product_name) == 'Microsoft Surface Laptop Ultra' ]]
@@ -37,8 +47,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-insmod ./surface-ov02c10-board.ko
-modprobe ov02c10
+if [[ -n $sensor_module ]]; then
+    insmod ./surface-ov02c10-board.ko surface_timing=1
+    insmod "$sensor_module"
+else
+    insmod ./surface-ov02c10-board.ko
+    modprobe ov02c10
+fi
 insmod ./n1x-seninf.ko
 udevadm settle --timeout=5
 [[ $(basename "$(readlink "$sensor/driver")") == ov02c10 ]]
@@ -46,5 +61,5 @@ udevadm settle --timeout=5
 media=( "$receiver"/media[0-9]* )
 [[ -r ${media[0]}/dev ]]
 media-ctl -d "/dev/$(basename "${media[0]}")" -p
-insmod ./surface-ov02c10-stream-test.ko
-echo "Sensor stream-on and standby readback passed."
+insmod ./surface-ov02c10-stream-test.ko expect_30fps="$expect_30fps"
+echo "Sensor frame-counter and standby checks passed."

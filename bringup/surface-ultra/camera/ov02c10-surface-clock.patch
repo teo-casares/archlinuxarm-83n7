@@ -1,0 +1,61 @@
+--- a/ov02c10.c
++++ b/ov02c10.c
+@@ -16,6 +16,7 @@
+ 
+ #define OV02C10_LINK_FREQ_400MHZ	400000000ULL
+ #define OV02C10_MCLK			19200000
++#define OV02C10_MCLK_12MHZ		12000000
+ #define OV02C10_RGB_DEPTH		10
+ 
+ #define OV02C10_REG_CHIP_ID		CCI_REG16(0x300a)
+@@ -330,6 +331,16 @@
+ 	{0x3016, 0x32},
+ };
+ 
++/* Surface Laptop Ultra two-lane sensor PLLs and MIPI global timing. */
++static const struct reg_sequence ov02c10_surface_12mhz_pll[] = {
++	{0x0303, 0x06},
++	{0x0304, 0x02},
++	{0x0305, 0xfc},
++	{0x0315, 0x02},
++	{0x0316, 0x80},
++	{0x4837, 0x14},
++};
++
+ static const char * const ov02c10_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Color Bar",
+@@ -612,6 +623,13 @@
+ 		goto out;
+ 	}
+ 
++	if (clk_get_rate(ov02c10->img_clk) == OV02C10_MCLK_12MHZ) {
++		ret = regmap_multi_reg_write(ov02c10->regmap, ov02c10_surface_12mhz_pll,
++					     ARRAY_SIZE(ov02c10_surface_12mhz_pll));
++		if (ret)
++			goto out;
++	}
++
+ 	ret = __v4l2_ctrl_handler_setup(ov02c10->sd.ctrl_handler);
+ 	if (ret)
+ 		goto out;
+@@ -892,7 +910,7 @@
+ 				     "failed to get imaging clock\n");
+ 
+ 	freq = clk_get_rate(ov02c10->img_clk);
+-	if (freq != OV02C10_MCLK)
++	if (freq != OV02C10_MCLK && freq != OV02C10_MCLK_12MHZ)
+ 		return dev_err_probe(ov02c10->dev, -EINVAL,
+ 				     "external clock %lu is not supported",
+ 				     freq);
+@@ -903,6 +921,10 @@
+ 	ret = ov02c10_check_hwcfg(ov02c10);
+ 	if (ret)
+ 		return ret;
++
++	if (freq == OV02C10_MCLK_12MHZ && ov02c10->mipi_lanes != 2)
++		return dev_err_probe(ov02c10->dev, -EINVAL,
++				     "12 MHz sensor mode requires two lanes\n");
+ 
+ 	ret = ov02c10_get_pm_resources(ov02c10->dev);
+ 	if (ret)

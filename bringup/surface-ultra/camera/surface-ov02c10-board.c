@@ -3,8 +3,8 @@
  * Diagnostic board glue for the Microsoft Surface Laptop Ultra RGB camera.
  * Graph layout adapted from bringup/yoga-9n/camera/yoga9n-cam.c.
  * CAMF lists the GPIO roles in _DSM function 2, in _CRS order.
- * The clock and link rates are the modes supported by upstream ov02c10.
- * The lane configuration is provisional until verified with image data.
+ * The stock sensor driver expects 19.2 MHz. Surface timing uses 12 MHz.
+ * The Windows sensor tables select two lanes. Link frequency is provisional.
  */
 #include <linux/acpi.h>
 #include <linux/delay.h>
@@ -32,6 +32,15 @@ static const struct acpi_gpio_mapping surface_gpios[] = {
 static const u32 surface_camf_data_lanes[] = { 1, 2 };
 static const u64 surface_camf_link_freqs[] = { 400000000ULL };
 
+static bool surface_timing;
+module_param(surface_timing, bool, 0444);
+MODULE_PARM_DESC(surface_timing, "Describe the Surface sensor's 12 MHz clock");
+
+static const struct property_entry surface_12mhz_props[] = {
+	PROPERTY_ENTRY_U32("clock-frequency", 12000000),
+	{ }
+};
+
 static const struct property_entry surface_camf_sensor_props[] = {
 	PROPERTY_ENTRY_U32("clock-frequency", 19200000),
 	{ }
@@ -56,7 +65,7 @@ static const struct property_entry surface_seni_ep_props[] = {
 	{ }
 };
 
-static const struct software_node surface_camf_sensor_node = {
+static struct software_node surface_camf_sensor_node = {
 	.name = "surface-ov02c10",
 	.properties = surface_camf_sensor_props,
 };
@@ -152,6 +161,9 @@ static int __init surface_camera_init(void)
 	if (!dmi_match(DMI_SYS_VENDOR, "Microsoft Corporation") ||
 	    !dmi_match(DMI_PRODUCT_NAME, "Microsoft Surface Laptop Ultra"))
 		return -ENODEV;
+
+	if (surface_timing)
+		surface_camf_sensor_node.properties = surface_12mhz_props;
 
 	sensor = physical_device("OVTI02C1");
 	receiver = physical_device("NVDA2820");

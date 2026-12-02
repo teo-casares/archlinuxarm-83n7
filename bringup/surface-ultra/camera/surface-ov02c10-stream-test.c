@@ -3,6 +3,7 @@
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/i2c.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -12,6 +13,12 @@
 #include <media/v4l2-cci.h>
 
 #define OV02C10_STREAM_CONTROL CCI_REG8(0x0100)
+/* reg_addr_frame_count in the Surface OV02C10 sensor descriptor. */
+#define OV02C10_FRAME_COUNT CCI_REG8(0x483f)
+
+static bool expect_30fps;
+module_param(expect_30fps, bool, 0444);
+MODULE_PARM_DESC(expect_30fps, "Check the measured Surface frame rate");
 
 static int read_stream_state(struct device *dev, struct regmap *map, u64 expected)
 {
@@ -22,6 +29,40 @@ static int read_stream_state(struct device *dev, struct regmap *map, u64 expecte
 		return ret;
 	dev_info(dev, "stream control readback %llu (expected %llu)\n", value, expected);
 	return value == expected ? 0 : -EIO;
+}
+
+static int check_frame_counter(struct device *dev, struct regmap *map, bool streaming)
+{
+	u64 first, last;
+	ktime_t start;
+	s64 elapsed_ms;
+	u8 frames;
+	int ret;
+
+	ret = cci_read(map, OV02C10_FRAME_COUNT, &first, NULL);
+	if (ret)
+		return ret;
+	start = ktime_get();
+	msleep(streaming ? 1500 : 150);
+	ret = cci_read(map, OV02C10_FRAME_COUNT, &last, NULL);
+	if (ret)
+		return ret;
+	elapsed_ms = ktime_ms_delta(ktime_get(), start);
+	dev_info(dev, "sensor frame count %llu -> %llu over %lld ms in %s\n",
+		 first, last, elapsed_ms,
+		 streaming ? "streaming mode" : "standby");
+	if (!streaming)
+		return first == last ? 0 : -EIO;
+	/* The sensor has an 8-bit counter. Discard excessively delayed samples. */
+	if (elapsed_ms > 3000)
+		return -EAGAIN;
+	frames = (u8)(last - first);
+	if (!frames)
+		return -ETIMEDOUT;
+	if (expect_30fps && (1000 * frames < 28 * elapsed_ms ||
+			     1000 * frames > 32 * elapsed_ms))
+		return -ERANGE;
+	return 0;
 }
 
 static int test_sensor(struct device *sensor, struct device *receiver)
@@ -44,9 +85,16 @@ static int test_sensor(struct device *sensor, struct device *receiver)
 	if (!ret) {
 		msleep(100);
 		ret = read_stream_state(sensor, map, 1);
+		if (!ret)
+			ret = check_frame_counter(sensor, map, true);
 		stop_ret = v4l2_subdev_disable_streams(sd, 0, BIT_ULL(0));
 		if (!stop_ret)
 			stop_ret = read_stream_state(sensor, map, 0);
+		if (!stop_ret) {
+			/* Let the final frame drain before checking for standby. */
+			msleep(150);
+			stop_ret = check_frame_counter(sensor, map, false);
+		}
 		if (!ret)
 			ret = stop_ret;
 	}
