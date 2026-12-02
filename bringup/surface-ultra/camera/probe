@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Build first with make -C /lib/modules/$(uname -r)/build M="$PWD" modules
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+[[ $EUID == 0 ]] || { echo "Run the probe as root." >&2; exit 1; }
+[[ $(cat /sys/class/dmi/id/product_name) == 'Microsoft Surface Laptop Ultra' ]]
+exec 9>/run/lock/surface-ov02c10-probe.lock
+flock -n 9 || { echo "A probe is already running." >&2; exit 1; }
+
+sensor=/sys/bus/i2c/devices/i2c-OVTI02C1:00
+receiver=/sys/bus/platform/devices/NVDA2820:00
+[[ -d $sensor && -d $receiver && ! -L $sensor/driver && ! -L $receiver/driver ]]
+for module in surface_ov02c10_board n1x_seninf surface_ov02c10_stream_test; do
+    [[ ! -d /sys/module/$module ]] || { echo "$module is already loaded." >&2; exit 1; }
+done
+for module in surface-ov02c10-board n1x-seninf surface-ov02c10-stream-test; do
+    [[ -r $module.ko ]]
+done
+
+restore_sensor=0
+if [[ -d /sys/module/ov02c10 ]]; then
+    rmmod ov02c10
+    restore_sensor=1
+fi
+cleanup() {
+    local result=$?
+    trap - EXIT
+    for module in surface_ov02c10_stream_test n1x_seninf ov02c10 surface_ov02c10_board; do
+        if [[ -d /sys/module/$module ]]; then
+            rmmod "$module" || { echo "Could not unload $module." >&2; exit 1; }
+        fi
+    done
+    if (( restore_sensor )); then modprobe ov02c10; fi
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+insmod ./surface-ov02c10-board.ko
+modprobe ov02c10
+insmod ./n1x-seninf.ko
+udevadm settle --timeout=5
+[[ $(basename "$(readlink "$sensor/driver")") == ov02c10 ]]
+[[ $(basename "$(readlink "$receiver/driver")") == n1x-seninf ]]
+media=( "$receiver"/media[0-9]* )
+[[ -r ${media[0]}/dev ]]
+media-ctl -d "/dev/$(basename "${media[0]}")" -p
+insmod ./surface-ov02c10-stream-test.ko
+echo "Sensor stream-on and standby readback passed."
