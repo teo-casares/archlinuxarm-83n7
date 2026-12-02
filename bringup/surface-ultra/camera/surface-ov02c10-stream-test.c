@@ -17,6 +17,8 @@
 #define OV02C10_TEST_PATTERN CCI_REG8(0x4503)
 #define OV02C10_PATTERN_ENABLE BIT(7)
 #define OV02C10_PATTERN_SELECT GENMASK(1, 0)
+#define OV02C10_OUTPUT_WIDTH CCI_REG16(0x3808)
+#define OV02C10_OUTPUT_HEIGHT CCI_REG16(0x380a)
 #define OV02C10_STREAM_CONTROL CCI_REG8(0x0100)
 /* reg_addr_frame_count in the Surface OV02C10 sensor descriptor. */
 #define OV02C10_FRAME_COUNT CCI_REG8(0x483f)
@@ -34,6 +36,29 @@ static int read_stream_state(struct device *dev, struct regmap *map, u64 expecte
 		return ret;
 	dev_info(dev, "stream control readback %llu (expected %llu)\n", value, expected);
 	return value == expected ? 0 : -EIO;
+}
+
+static int check_output_size(struct v4l2_subdev *sd, struct regmap *map)
+{
+	struct v4l2_subdev_format fmt = { .which = V4L2_SUBDEV_FORMAT_ACTIVE };
+	u64 width, height;
+	int ret;
+
+	ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &fmt);
+	if (ret)
+		return ret;
+	ret = cci_read(map, OV02C10_OUTPUT_WIDTH, &width, NULL);
+	if (ret)
+		return ret;
+	ret = cci_read(map, OV02C10_OUTPUT_HEIGHT, &height, NULL);
+	if (ret)
+		return ret;
+	dev_info(sd->dev, "streaming output window %llux%llu, sensor pad %ux%u code %#x\n",
+		 width, height, fmt.format.width, fmt.format.height, fmt.format.code);
+	if (!width || !height || width != fmt.format.width || height != fmt.format.height ||
+	    fmt.format.code != MEDIA_BUS_FMT_SGRBG10_1X10)
+		return -EINVAL;
+	return 0;
 }
 
 static int check_frame_counter(struct device *dev, struct regmap *map, bool streaming)
@@ -129,6 +154,8 @@ static int test_sensor(struct device *sensor, struct device *receiver)
 	if (!ret) {
 		msleep(100);
 		ret = read_stream_state(sensor, map, 1);
+		if (!ret)
+			ret = check_output_size(sd, map);
 		if (!ret)
 			ret = test_color_bars(sensor, sd, map);
 		stop_ret = v4l2_subdev_disable_streams(sd, 0, BIT_ULL(0));
