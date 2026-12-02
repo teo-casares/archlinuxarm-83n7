@@ -2,8 +2,11 @@
 """Replay the Surface CAMSYS 2.22 CAMSV A command builder in private emulator RAM."""
 
 import argparse
+import ctypes
 import hashlib
 import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
@@ -18,12 +21,11 @@ COMPOSE = IMAGE_BASE + 0xA8030
 RETURN_PC = IMAGE_BASE + 0x1000
 RAM = 0x200000
 QUEUE = RAM + 0x1000
-QUEUE_IOVA = 0x5ABCD0000
 JOB = RAM + 0x2000
 FRAME = RAM + 0x8000
 
 
-def replay(image, tag, width, height, image_iova, enabled):
+def replay(image, native, tag, width, height, image_iova, enabled):
     emu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     pe_offset, = struct.unpack_from("<I", image, 0x3C)
     section_count, = struct.unpack_from("<H", image, pe_offset + 6)
@@ -43,8 +45,9 @@ def replay(image, tag, width, height, image_iova, enabled):
         return struct.unpack("<" + fmt, emu.mem_read(address, struct.calcsize("<" + fmt)))
 
     stride = ((width * 10 + 7) // 8 + 15) & ~15
-    sequence = 7
-    put(RAM, "3Q", QUEUE, QUEUE_IOVA, 4096)
+    sequence = 7 if width == 1928 else 0x12345678
+    queue_iova = 0x5ABCD0000 if width == 1928 else 0x5FFFFF800
+    put(RAM, "3Q", QUEUE, queue_iova, 4096)
     put(JOB, "Q", FRAME)
     put(FRAME + 4, "I", sequence)
     put(JOB + 0x14, "I", 3)               # CAMSV A
@@ -77,7 +80,7 @@ def replay(image, tag, width, height, image_iova, enabled):
     registers = {}
     for offset in range(0, size - 12, 12):
         register, low, high = get(QUEUE + offset, "3I")
-        data_offset = (low | ((high & 255) << 32)) - QUEUE_IOVA
+        data_offset = (low | ((high & 255) << 32)) - queue_iova
         if high > 255 or data_offset % 4 or not size <= data_offset <= 4096 - 4:
             raise ValueError("invalid single-word descriptor in generated queue")
         registers[register], = get(QUEUE + data_offset, "I")
@@ -93,6 +96,12 @@ def replay(image, tag, width, height, image_iova, enabled):
     for register, value in expected.items():
         if registers.get(register) != value:
             raise ValueError(f"unexpected value for register {register:#x}")
+    if tag == 0:
+        page = ctypes.create_string_buffer(4096)
+        count = native(page, queue_iova, image_iova, width, height, sequence)
+        if count != size or page.raw != bytes(emu.mem_read(QUEUE, 4096)):
+            raise ValueError("Linux and Windows CAMSV queues differ")
+        print("Linux composer matches all 4,096 workspace bytes")
     print(f"tag {tag}, {width}x{height} packed RAW10, stride {stride}, synthetic IOVA {image_iova:#x}, "
           f"{size // 12 - 1} writes and an end marker")
 
@@ -103,6 +112,24 @@ if __name__ == "__main__":
     image = parser.parse_args().driver.read_bytes()
     if hashlib.sha256(image).hexdigest() != DRIVER_SHA256:
         parser.exit(2, "The driver does not match the tested Surface CAMSYS 2.22 image.\n")
-    for enabled in (True, False):
-        replay(image, 0, 1928, 1092, 0x3456789000, enabled)
-        replay(image, 2, 1920, 1080, 0x572468A000, enabled)
+    with tempfile.TemporaryDirectory() as build:
+        source = Path(__file__).with_name("surface-camsv-queue.c")
+        library = Path(build) / "composer.so"
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2",
+                        "-fPIC", "-shared", str(source), "-o", str(library)], check=True)
+        native = ctypes.CDLL(str(library)).surface_camsv_compose_rgb
+        native.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64,
+                           ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+        native.restype = ctypes.c_int
+        page = ctypes.create_string_buffer(b"X" * 4096, 4096)
+        for queue_dma, image_dma, width in ((0x100001, 0x800000, 1928),
+                                            (0x100000, 0x100010, 1928),
+                                            (0x100000, 0xFFFFFFFFF0, 1928),
+                                            (0x100000, 0x800000, 640)):
+            if native(page, queue_dma, image_dma, width, 1092, 7) >= 0 or page.raw != b"X" * 4096:
+                raise ValueError("invalid Linux queue input was accepted or modified the workspace")
+        replay(image, native, 0, 1928, 1092, 0x3456789000, True)
+        replay(image, native, 0, 1920, 1080, 0x572468A000, True)
+        replay(image, native, 2, 1920, 1080, 0x572468A000, True)
+        replay(image, native, 0, 1928, 1092, 0x3456789000, False)
+        replay(image, native, 2, 1920, 1080, 0x572468A000, False)
