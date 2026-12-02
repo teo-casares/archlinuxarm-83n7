@@ -4,7 +4,7 @@
  * Graph layout adapted from bringup/yoga-9n/camera/yoga9n-cam.c.
  * CAMF lists the GPIO roles in _DSM function 2, in _CRS order.
  * The stock sensor driver expects 19.2 MHz. Surface timing uses 12 MHz.
- * The Windows sensor tables select two lanes. Link frequency is provisional.
+ * The Windows sensor tables select two lanes. The Surface mode specifies 764 Mbit/s per lane.
  */
 #include <linux/acpi.h>
 #include <linux/delay.h>
@@ -30,7 +30,7 @@ static const struct acpi_gpio_mapping surface_gpios[] = {
 };
 
 static const u32 surface_camf_data_lanes[] = { 1, 2 };
-static const u64 surface_camf_link_freqs[] = { 400000000ULL };
+static u64 surface_camf_link_freqs[] = { 400000000ULL };
 
 static bool surface_timing;
 module_param(surface_timing, bool, 0444);
@@ -162,8 +162,10 @@ static int __init surface_camera_init(void)
 	    !dmi_match(DMI_PRODUCT_NAME, "Microsoft Surface Laptop Ultra"))
 		return -ENODEV;
 
-	if (surface_timing)
+	if (surface_timing) {
 		surface_camf_sensor_node.properties = surface_12mhz_props;
+		surface_camf_link_freqs[0] = 382000000ULL;
+	}
 
 	sensor = physical_device("OVTI02C1");
 	receiver = physical_device("NVDA2820");

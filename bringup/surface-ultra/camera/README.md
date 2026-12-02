@@ -11,7 +11,7 @@ sudo ./probe
 
 The probe claims the privacy LED before enabling the sensor rails and MCLK gate. The sensor driver controls reset. The GPIO roles come from CAMF on the Surface, and the Windows front-camera INF identifies CSI port 0. All three Surface Windows sensor packages examined describe a 12 MHz input. Their OV02C10 register tables select the two-lane mode and 1920×1080 output. The stock Linux driver expects 19.2 MHz and describes 1928×1092 pixels. The board module can present either clock rate for comparison.
 
-The test checks the sensor's stream-control register and samples its 8-bit frame counter at 0x483f while streaming and in standby. The address comes from the Surface OV02C10 descriptor. The stock driver averaged about 19 frames per second. With the Surface PLL settings (below), three runs counted 46 frames over 1.53–1.56 seconds, around 30 fps. The counter stayed at zero in standby. The receiver's lane rate and the image contents still need independent validation.
+The test checks the sensor's stream-control register and samples its 8-bit frame counter at 0x483f while streaming and in standby. The address comes from the Surface OV02C10 descriptor. The stock driver averaged about 19 frames per second. With the Surface PLL settings (below), three runs counted 46 frames over 1.53–1.56 seconds, around 30 fps. The counter stayed at zero in standby. The receiver's packet counter and a captured image still need independent validation.
 
 ## Test the Surface clock settings
 
@@ -28,6 +28,8 @@ sudo ./probe --surface-timing "$sensor_build/ov02c10.ko"
 
 The alternate profile uses the Linux output geometry and the Surface two-lane clock settings. It also tests that the measured rate is within 28–32 fps. The script unloads the temporary modules and restores the previous stock module state. The five camera GPIOs returned low after testing.
 
+The Surface driver lists a MIPI pixel rate of 152.8 million pixels/s for all four OV02C10 modes. The frame descriptor identifies RAW10 on virtual channel 0. At 10 bits per pixel over two lanes, this corresponds to 764 Mbit/s per lane and a 382 MHz DDR link frequency. The optional profile advertises that frequency through the endpoint and V4L2 while preserving the 160 Mpixel/s pixel-array timing used by the Linux two-lane mode. The probe checks the frequency a receiver would obtain from the sensor pad. On this laptop it returned 382 MHz and the sensor advanced 46 frames in 1.543 s. The stock comparison returned 400 MHz. These checks took place on the sensor side. [MediaTek lane-rate calculation](https://github.com/MiCode/MTK_kernel_modules/blob/fe0fa7ff68a2de0dec7ce1a04f5db6f07fd4a3b9/mtkcam/camsys/isp8/cam/mtk_cam-seninf-drv.c#L2329-L2337)
+
 ## Remaining capture work
 
 The receiver currently describes connectivity. Its source pad has no DMA consumer. A capture driver must enable the N1X camera domain and clocks, program the CSI receiver, and deliver buffers through CAMSV. The stream-control readback does not measure frames on the wire.
@@ -37,5 +39,9 @@ On this Surface the SENI and ISP1 ACPI power methods have empty bodies. ISP1 has
 On this Surface, the Windows SENINF driver requests power from the camera system device. The receiver opens interface `f2f21a89-0bef-4e42-b8ad-e74e2badd446`. The installed Windows registry associates that interface with `ACPI\NVDA2801`, and the `nvCamsys` INF binds to the same ID. The receiver sends a domain ID and an on/off flag. The CAMSYS handler forwards a 256-byte message and waits for completion.
 
 The Surface camera SSDT identifies the mailbox through ISP1 device-specific method `efbc31ec-204e-48c1-99f6-2f2afb3a2b00`. Function 1 selects resource 48, the 4 KiB window at `0x31160000`. Function 2 selects resource 60, ACPI interrupt `0x322` (802). These are indices in the combined ACPI resource list. The Windows CAMSYS INF assigns status offsets `0x100` and `0x104`. This identifies a firmware-mediated route worth testing before accessing power registers from the related phone SoC. These results came from offline inspection of the Surface SSDT, registry and driver packages (SENINF 2.12.0.0 and CAMSYS 2.22.0.0).
+
+The CAMSYS interrupt handler finds the lowest set status bit and handles slot 31 for a reply. A successful request requires a zero reply word. The package versions 2.7, 2.22 and 2.25 all give the same status and clear offsets. Linux reports ACPI D0 for ISP1 and runtime PM as unsupported. Neither field verifies power to this mailbox.
+
+After the receiver has power and CSI is configured, check whether packets arrive before bringing up CAMSV DMA. The Surface SENINF driver and MediaTek ISP8 source both check that the CSI MAC is enabled, set bit 17 at MAC offset 0xe0 and compare the low 16 bits of the packet counter at offset 0xdc. The Surface SSDT maps port 0 to the 4 KiB CSI MAC bank at 0x12a15000. No live access to that bank has been tested. A changing count would verify traffic at the receiver. Capturing the sensor’s color bars into a userspace buffer would then verify the rest of the path. [MediaTek packet counter](https://github.com/MiCode/MTK_kernel_modules/blob/fe0fa7ff68a2de0dec7ce1a04f5db6f07fd4a3b9/mtkcam/camsys/isp8/cam/mtk_csi_phy_3_0/mtk_cam-seninf-hw_phy_3_0.c#L4496-L4519)
 
 See the [receiver power investigation](../../yoga-9n/reports/report-20261121-1432-windows-camera-power.md) for the candidate controller and its relationship to the MediaTek sources.
