@@ -9,9 +9,24 @@ make -C /lib/modules/$(uname -r)/build M="$PWD" W=1 modules
 sudo ./probe
 ```
 
-The test claims the privacy LED before enabling the sensor rails and MCLK gate. The sensor driver controls reset. The board's GPIO roles come from CAMF on the Surface, and the Windows front-camera INF identifies CSI port 0. The test describes two data lanes and a 400 MHz link and gives the sensor driver its expected 19.2 MHz clock rate. The physical frequencies and lane wiring still need validation.
+The probe claims the privacy LED before enabling the sensor rails and MCLK gate. The sensor driver controls reset. The GPIO roles come from CAMF on the Surface, and the Windows front-camera INF identifies CSI port 0. All three Surface Windows sensor packages examined describe a 12 MHz input. Their OV02C10 register tables select the two-lane mode and 1920×1080 output. The stock Linux driver expects 19.2 MHz and describes 1928×1092 pixels. The board module can present either clock rate for comparison.
 
-On the test machine the kernel matched the sensor chip ID and exposed an enabled link from OV02C10 to SENINF. The source pad reported 1928×1092 10-bit Bayer. The bounded stream test programmed the mode with the stock sensor driver and read the sensor's register 0x0100 as 1 during streaming and 0 after requesting standby. The script unloads the temporary modules and restores the previous ov02c10 module state. Power GPIOs and the indicator returned low after testing.
+The test checks the sensor's stream-control register and samples its 8-bit frame counter at 0x483f while streaming and in standby. The address comes from the Surface OV02C10 descriptor. The stock driver averaged about 19 frames per second. With the Surface PLL settings (below), three runs counted 46 frames over 1.53–1.56 seconds, around 30 fps. The counter stayed at zero in standby. The receiver's lane rate and the image contents still need independent validation.
+
+## Test the Surface clock settings
+
+Use the OV02C10 source corresponding to the running kernel. Set `sensor_source` to the path to its `drivers/media/i2c/ov02c10.c`. From this directory, build and test a temporary copy:
+
+```sh
+sensor_build=$(mktemp -d)
+cp "$sensor_source" "$sensor_build/ov02c10.c"
+patch -d "$sensor_build" -p1 < ov02c10-surface-clock.patch
+echo 'obj-m := ov02c10.o' > "$sensor_build/Kbuild"
+make -C /lib/modules/$(uname -r)/build M="$sensor_build" W=1 modules
+sudo ./probe --surface-timing "$sensor_build/ov02c10.ko"
+```
+
+The alternate profile uses the Linux output geometry and the Surface two-lane clock settings. It also tests that the measured rate is within 28–32 fps. The script unloads the temporary modules and restores the previous stock module state. The five camera GPIOs returned low after testing.
 
 ## Remaining capture work
 
