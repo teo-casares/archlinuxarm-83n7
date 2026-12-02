@@ -10,9 +10,13 @@
 #include <linux/regmap.h>
 #include <media/media-device.h>
 #include <media/v4l2-common.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-cci.h>
 
+#define OV02C10_TEST_PATTERN CCI_REG8(0x4503)
+#define OV02C10_PATTERN_ENABLE BIT(7)
+#define OV02C10_PATTERN_SELECT GENMASK(1, 0)
 #define OV02C10_STREAM_CONTROL CCI_REG8(0x0100)
 /* reg_addr_frame_count in the Surface OV02C10 sensor descriptor. */
 #define OV02C10_FRAME_COUNT CCI_REG8(0x483f)
@@ -66,6 +70,37 @@ static int check_frame_counter(struct device *dev, struct regmap *map, bool stre
 	return 0;
 }
 
+/* Exercise the same color-bar control a capture application would use. */
+static int test_color_bars(struct device *dev, struct v4l2_subdev *sd, struct regmap *map)
+{
+	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(sd->ctrl_handler, V4L2_CID_TEST_PATTERN);
+	u64 value;
+	int ret, restore;
+
+	if (!ctrl)
+		return -ENODEV;
+	if (v4l2_ctrl_g_ctrl(ctrl) != 0)
+		return -EBUSY;
+
+	ret = v4l2_ctrl_s_ctrl(ctrl, 1);
+	if (!ret)
+		ret = cci_read(map, OV02C10_TEST_PATTERN, &value, NULL);
+	if (!ret && (value & (OV02C10_PATTERN_ENABLE | OV02C10_PATTERN_SELECT)) !=
+		    OV02C10_PATTERN_ENABLE)
+		ret = -EIO;
+	if (!ret)
+		ret = check_frame_counter(dev, map, true);
+
+	restore = v4l2_ctrl_s_ctrl(ctrl, 0);
+	if (!restore)
+		restore = cci_read(map, OV02C10_TEST_PATTERN, &value, NULL);
+	if (!restore && (value & OV02C10_PATTERN_ENABLE))
+		restore = -EIO;
+	if (!ret && !restore)
+		dev_info(dev, "sensor color bars enabled during frame count and disabled afterward\n");
+	return ret ? ret : restore;
+}
+
 static int test_sensor(struct device *sensor, struct device *receiver)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(sensor);
@@ -95,7 +130,7 @@ static int test_sensor(struct device *sensor, struct device *receiver)
 		msleep(100);
 		ret = read_stream_state(sensor, map, 1);
 		if (!ret)
-			ret = check_frame_counter(sensor, map, true);
+			ret = test_color_bars(sensor, sd, map);
 		stop_ret = v4l2_subdev_disable_streams(sd, 0, BIT_ULL(0));
 		if (!stop_ret)
 			stop_ret = read_stream_state(sensor, map, 0);
