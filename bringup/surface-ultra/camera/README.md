@@ -42,6 +42,19 @@ The Surface camera SSDT identifies the mailbox through ISP1 device-specific meth
 
 The CAMSYS interrupt handler finds the lowest set status bit and handles slot 31 for a reply. A successful request requires a zero reply word. The package versions 2.7, 2.22 and 2.25 all give the same status and clear offsets. Linux reports ACPI D0 for ISP1 and runtime PM as unsupported. Neither field verifies power to this mailbox.
 
+The Surface receiver requests domain 0 and then domain 2, checking each reply. It next enables clocks 0x0a04, 0x0a09 and 0x0a0a. Firmware names the first two `cammain` and `camtg`. The third matches the SENINF gate in MediaTek’s published MT6991 clock driver. The Windows teardown releases domain 2 before domain 0. These numbers refer to the CAMSYS firmware interface. [MediaTek clock gates](https://github.com/MiCode/MTK_kernel_device_modules/blob/bsp-dali-v-oss/drivers/clk/mediatek/clk-mt6991-cam.c#L668-L709)
+
+CAMSYS 2.22 sends the domain request in a 256-byte buffer. Byte 0 is the command type (1), bytes 1–4 hold the little-endian domain ID, and byte 5 selects on or off. CAMSYS signals request bit 0. It accepts a four-byte zero reply at mailbox offset 0xf8 after the slot-31 interrupt. The outgoing buffer overlaps that reply address, so a zero read in isolation cannot confirm a reply.
+
+The one-shot `surface-camsys-status` module checks the two live ACPI resource indices, verifies that the platform device owns the expected 4 KiB window, and briefly claims that window. Its default invocation does only those metadata checks:
+
+```sh
+sudo insmod ./surface-camsys-status.ko
+sudo rmmod surface_camsys_status
+```
+
+The separate module parameter `read_status=1` adds one 32-bit read of each status register. Accessing an unpowered bank can freeze the laptop even during a read. An idle status snapshot confirms that the registers responded at that moment. A command and completion would still be needed to establish firmware responsiveness.
+
 After the receiver has power and CSI is configured, check whether packets arrive before bringing up CAMSV DMA. The Surface SENINF driver and MediaTek ISP8 source both check that the CSI MAC is enabled, set bit 17 at MAC offset 0xe0 and compare the low 16 bits of the packet counter at offset 0xdc. The Surface SSDT maps port 0 to the 4 KiB CSI MAC bank at 0x12a15000. No live access to that bank has been tested. A changing count would verify traffic at the receiver. Capturing the sensor’s color bars into a userspace buffer would then verify the rest of the path. [MediaTek packet counter](https://github.com/MiCode/MTK_kernel_modules/blob/fe0fa7ff68a2de0dec7ce1a04f5db6f07fd4a3b9/mtkcam/camsys/isp8/cam/mtk_csi_phy_3_0/mtk_cam-seninf-hw_phy_3_0.c#L4496-L4519)
 
 See the [receiver power investigation](../../yoga-9n/reports/report-20261121-1432-windows-camera-power.md) for the candidate controller and its relationship to the MediaTek sources.
