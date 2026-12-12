@@ -1,0 +1,4 @@
+obj-m := surface-ov02c10-board.o
+obj-m += surface-ov02c10-stream-test.o
+obj-m += n1x-seninf.o
+obj-m += surface-camsys-status.o
